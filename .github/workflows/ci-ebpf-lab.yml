@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - codex/ci-ebpf-actions
+      - project-02/ci-ebpf-actions
 
 permissions:
   contents: read
