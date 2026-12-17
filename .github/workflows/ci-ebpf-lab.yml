@@ -2,6 +2,12 @@ name: CI eBPF lab
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - codex/ci-ebpf-actions
+  push:
+    branches:
+      - codex/ci-ebpf-actions
 
 permissions:
   contents: read
