@@ -1,0 +1,71 @@
+name: CI eBPF lab
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        alpine: ["3.21", "3.22"]
+    defaults:
+      run:
+        working-directory: wasm-ebpf-project/02-ci-tool-dependency-report/collector
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install eBPF build tools
+        run: |
+          rustup toolchain install nightly --profile minimal --component rust-src
+          cargo install bpf-linker --locked
+      - name: Build and test
+        run: |
+          cargo test -p ci-collector --release
+          cargo build --release
+      - name: Observe container and classify events
+        shell: bash
+        env:
+          LAB_IMAGE: alpine:${{ matrix.alpine }}
+        run: |
+          set -euo pipefail
+          lab_dir=$(mktemp -d)
+          lab_container=ci-ebpf-actions-lab
+          lab_stopped=0
+          cleanup() {
+            if [[ "$lab_stopped" = 0 && -s "$lab_dir/pid" ]]; then
+              sudo kill -INT "$(cat "$lab_dir/pid")" 2>/dev/null || true
+            fi
+            sudo docker stop "$lab_container" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          sudo docker run --rm -d --name "$lab_container" "$LAB_IMAGE" sleep 600
+          lab_pid=$(sudo docker inspect --format '{{.State.Pid}}' "$lab_container")
+          lab_cgroup=$(awk -F: '$1 == "0" { print $3 }' "/proc/$lab_pid/cgroup")
+          test -n "$lab_cgroup"
+          lab_id=$(stat -c %i "/sys/fs/cgroup$lab_cgroup")
+          export lab_dir lab_id
+          sudo --preserve-env=lab_dir,lab_id bash -c 'echo $$ > "$lab_dir/pid"; exec ./target/release/ci-collector "$lab_id" --rule collector/rules/classify.wat' >"$lab_dir/counts" 2>"$lab_dir/classification" &
+          lab_sudo_pid=$!
+          for _ in {1..60}; do
+            if grep -q '^monitor attached' "$lab_dir/counts"; then break; fi
+            if ! kill -0 "$lab_sudo_pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if ! grep -q '^monitor attached' "$lab_dir/counts"; then
+            cat "$lab_dir/counts" "$lab_dir/classification"
+            exit 1
+          fi
+          sudo docker exec "$lab_container" /bin/busybox uname
+          sudo docker exec "$lab_container" /bin/busybox id
+          sudo kill -INT "$(cat "$lab_dir/pid")"
+          wait "$lab_sudo_pid"
+          lab_stopped=1
+          cat "$lab_dir/counts" "$lab_dir/classification"
+          grep -Fx 'filename=/bin/busybox count=2' "$lab_dir/counts"
+          grep -Fx 'ring buffer reserve failures: 0' "$lab_dir/counts"
+          grep -Fx 'classification filename=/bin/busybox category=multicall_tool' "$lab_dir/classification"

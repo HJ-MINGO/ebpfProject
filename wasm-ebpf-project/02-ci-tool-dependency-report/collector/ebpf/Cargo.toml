@@ -1,0 +1,10 @@
+[package]
+name = "ci-collector-ebpf"
+version = "0.1.0"
+edition.workspace = true
+[dependencies]
+ci-collector-common = { path = "../common" }
+aya-ebpf = { workspace = true }
+[[bin]]
+name = "ci-collector-ebpf"
+path = "src/main.rs"
